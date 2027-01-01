@@ -70,7 +70,7 @@ const seasonOf=t=>{const m=parseInt(new Intl.DateTimeFormat('en-US-u-ca-persian'
 const today=()=>seasonOf(Date.now());
 let now=today();
 const samples=S.map((s,i)=>({id:'s'+i,sample:true,season:now,type:i,name:'نگهبون جنگل',ts:Date.now(),text:['سلام رفیق! اولین خاطره‌ای که از نورلندیا داری چیه؟ بنویس و آویزونش کن به یه شاخه.','اگه می‌تونستی یه آرزو واسه نورلندیا بکنی، چی می‌خواستی؟','یه سؤالی که همیشه ته دلت مونده رو اینجا بپرس، شاید یکی جوابشو بدونه!','هوا سرده، دلت گرم! واسه نفر بعدی که از اینجا رد می‌شه یه چیزی بنویس.'][i]}));
-let okd={},goal=null,docs={},db=null,uid=null,isAdmin=false,ready=false;
+let okd={},goal=null,docs={},db=null,uid=null,isAdmin=false,ready=false,assets=[],assetError='',sbClient=null;
 const data=o=>docs[o]||{items:[],likes:[],replies:[]};
 const letters=()=>Object.entries(docs).flatMap(([o,d])=>d.items.map(x=>({...x,owner:o}))).sort((a,b)=>b.ts-a.ts);
 const valid=x=>x&&typeof x.text=='string'&&T[x.type]&&isFinite(x.ts)&&typeof x.id=='string';
@@ -88,6 +88,12 @@ function queue(){const a=pending();
  open(`در انتظار تأیید (${fa(a.length)})`,...a.map(x=>{const d=el('div',null,{className:'item'});d.append(meta(x),el('p',x.text,{className:'body'}),row(btn('تأیید',async()=>{await approve(x);queue()},'main'),btn('رد و حذف',async()=>{if(await change(x.owner,'items',l=>l.filter(y=>y.id!==x.id))){refresh();queue()}})));return d}),
  ...(a.length?[]:[el('p','نامه‌ی تازه‌ای منتظر نیست.')]),row(...(a.length>1?[btn('تأیید همه',async()=>{for(const x of a)await approve(x);queue()})]:[]),btn('همه نامه‌ها',()=>list('admin')),close()))}
 const dlg=$('#dlg');
+
+function adminMenu(){if(!isAdmin)return;open('مدیریت جنگل',el('p','مدیریت نامه‌ها و تصاویر آویزان‌شده روی شاخه‌ها.'),row(btn('مدیریت نامه‌ها',()=>queue(),'main'),btn('مدیریت تصاویر',()=>assetManager()),close()))}
+function showAsset(a){const img=el('img',null,{src:a.image_url,alt:a.name||'تصویر آویزان‌شده',style:'display:block;width:100%;max-height:55vh;object-fit:contain;border-radius:12px;margin-top:12px'});open(a.name||'تصویر نورلند',img,row(close()))}
+async function reloadAssets(){if(!sbClient)return;const{data,error}=await sbClient.from('forest_assets').select('*').order('created_at',{ascending:false});if(error){assetError='بارگذاری تصاویر انجام نشد؛ تنظیمات جدول و دسترسی‌ها را بررسی کنید.';return false}assets=data||[];assetError='';hang();return true}
+function assetManager(){if(!isAdmin||!sbClient)return;const file=el('input',null,{type:'file',accept:'image/*'}),spot=el('input',null,{type:'number',min:0,max:359,value:18}),note=el('p',assetError||'عکس را انتخاب کن و شماره‌ی جایگاه شاخه را بین ۰ تا ۳۵۹ وارد کن.',{className:'meta'});const upload=btn('بارگذاری تصویر',async()=>{const f=file.files&&file.files[0];if(!f){note.textContent='اول یک تصویر انتخاب کن.';return}if(!f.type.startsWith('image/')||f.size>6*1024*1024){note.textContent='فقط تصویر با حجم حداکثر ۶ مگابایت مجاز است.';return}const n=Number(spot.value);if(!Number.isInteger(n)||n<0||n>359){note.textContent='شماره‌ی شاخه باید بین ۰ تا ۳۵۹ باشد.';return}upload.disabled=true;note.textContent='در حال بارگذاری…';const safe=(f.name||'image').replace(/[^a-zA-Z0-9._-]+/g,'-'),path=(uid||'admin')+'/'+Date.now()+'-'+safe;const up=await sbClient.storage.from('forest-assets').upload(path,f,{upsert:false,contentType:f.type});if(up.error){note.textContent='بارگذاری فایل انجام نشد. تنظیمات Storage و سیاست‌های دسترسی را بررسی کنید.';upload.disabled=false;return}const url=sbClient.storage.from('forest-assets').getPublicUrl(path).data.publicUrl;const ins=await sbClient.from('forest_assets').insert({name:f.name,image_url:url,storage_path:path,spot:n,active:true,created_by:uid});if(ins.error){await sbClient.storage.from('forest-assets').remove([path]);note.textContent='ثبت مشخصات تصویر انجام نشد. فایل SQL راه‌اندازی را اجرا کنید.';upload.disabled=false;return}await reloadAssets();assetManager();});const list=el('div');assets.filter(a=>a.active!==false).forEach(a=>{const d=el('div',null,{className:'item'}),img=el('img',null,{src:a.image_url,alt:a.name||'',style:'width:64px;height:64px;object-fit:cover;border-radius:8px'}),remove=btn('حذف',async()=>{remove.disabled=true;const del=await sbClient.from('forest_assets').delete().eq('id',a.id);if(del.error){note.textContent='حذف تصویر انجام نشد.';remove.disabled=false;return}if(a.storage_path)await sbClient.storage.from('forest-assets').remove([a.storage_path]);await reloadAssets();assetManager()});d.append(row(img,el('span',a.name||'تصویر بدون نام'),el('span',`شاخه ${fa(a.spot||0)}`),remove));list.append(d)});if(!list.childElementCount)list.append(el('p','هنوز تصویری بارگذاری نشده است.'));open('مدیریت تصاویر',lab('انتخاب تصویر',file),lab('شماره‌ی شاخه (۰ تا ۳۵۹)',spot),note,row(upload,btn('بازخوانی',async()=>{await reloadAssets();assetManager()}),close()),list)}
+
 function open(title,...nodes){dlg.replaceChildren(el('h2',title),...nodes);if(!dlg.open)dlg.showModal()}
 const btn=(t,f,c)=>el('button',t,{type:'button',onclick:f,className:c||''});
 const row=(...b)=>{const d=el('div',null,{className:'row'});d.append(...b);return d};
@@ -135,7 +141,7 @@ async function hangAt(x,spot){const it={...x,spot},owner=x.owner||me();delete it
  const old=data(owner).items.some(y=>y.id===x.id);picking=null;
  if(await change(owner,'items',a=>old?a.map(y=>y.id===x.id?it:y):[...a,it].slice(-100))){endPick();dlg.close();fly(it.id);const y={...it,owner};
   if(isAdmin&&!old)await approve(y);else if(!ok(y))open('نامه‌ت رسید',el('p','بعد از تأیید ادمین، بقیه هم می‌بیننش.'),row(close()))}else{picking=x;hang()}}
-$('#write').onclick=()=>{if(picking)endPick();form()};$('#mine').onclick=()=>list('mine');$('#admin').onclick=queue;
+$('#write').onclick=()=>{if(picking)endPick();form()};$('#mine').onclick=()=>list('mine');$('#admin').onclick=adminMenu;
 $('#help').onclick=()=>open('راهنما',...[
  '👆 راه رفتن: روی زمین بزن تا بری اونجا. با دو انگشت هم می‌تونی جلو و عقب بری.',
  '👀 نگاه کردن: انگشتت رو روی صفحه بکش.',
@@ -147,7 +153,7 @@ $('#auto').onclick=()=>{if(!picking)return;const a=hung.children.filter(o=>o.use
 
 /* snow play */
 const comets=[];
-let held=null,play={},ballGeo,snowMat,balls=[],splats=[],hits=0,last=0;
+let held=null,play={},ballGeo,snowMat,balls=[],splats=[],hits=0,last=0,snowmanGroup=null;
 function ball(p,v,k,life){const m=new THREE.Mesh(ballGeo,snowMat);m.position.copy(p);m.scale.setScalar(k);play.add(m);balls.push({m,v,life,main:k==1})}
 function rayAt(e){cam.updateMatrixWorld();const r=new THREE.Raycaster();r.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam);return r.ray}
 function onSnow(ray){for(let t=1;t<26;t+=.25){const q=ray.at(t,V(0,0,0));if(q.y<hill(q.x,q.z)+.15)return q}return null}
@@ -158,11 +164,13 @@ function release(e){const d=rayAt(e).direction.clone(),soft=d.y<-.4;const v=d.mu
  if(room)room.presence({b:[Date.now(),p.x,p.y,p.z,v.x,v.y,v.z]}).catch(()=>{});held=null}
 function burst(b){b.life=0;for(let i=0;i<14;i++)ball(b.m.position,V(Math.random()-.5,Math.random()*.8,Math.random()-.5).multiplyScalar(5),.3,.5)}
 function animateSnow(dt){
+ if(now===3&&snowmanGroup){snowmanGroup.children.forEach((m,i)=>{const u=m.userData,x=u.baseX+Math.sin(performance.now()*.00045+u.phase)*1.5,z=u.baseZ+Math.cos(performance.now()*.00038+u.phase)*1.5;m.position.set(x,hill(x,z),z);m.rotation.y=Math.atan2(pos.x-x,pos.z-z);u.cooldown-=dt;if(u.cooldown<=0&&Math.hypot(pos.x-x,pos.z-z)<30){const origin=V(x,m.position.y+2.05,z),target=V(pos.x,hill(pos.x,pos.z)+1.1,pos.z),dir=target.sub(origin).normalize(),velocity=dir.multiplyScalar(9).add(V(0,2.1,0));ball(origin,velocity,1,3.8);balls[balls.length-1].from='snowman';u.cooldown=2.1+Math.random()*2.1}})}
  comets.forEach(c=>{const u=c.userData;u.wait-=dt;if(u.wait<=0){const a=Math.random()*6.283;c.position.set(Math.cos(a)*120,55+Math.random()*60,Math.sin(a)*120);c.rotation.y=Math.atan2(-c.position.x,-c.position.z);u.life=1.3;u.wait=3+Math.random()*6;c.visible=true}
   if(c.visible){u.life-=dt;c.translateX(55*dt);c.translateY(-20*dt);if(u.life<=0)c.visible=false}});
  if(held){held.k=Math.min(1.5,held.k+dt*.8);held.m.scale.setScalar(held.k)}for(const b of balls.slice()){b.life-=dt;b.v.y-=9.8*dt;b.m.position.addScaledVector(b.v,dt);const q=b.m.position,g=hill(q.x,q.z);
   if(b.main&&b.life>0&&b.from&&q.distanceTo(cam.position)<.9){burst(b);splash()}
   if(b.main&&b.life>0){let man=null;avatars.forEach((a,id)=>{if(id!==b.from&&Math.hypot(a.position.x-q.x,a.position.z-q.z)<.7&&q.y>a.position.y&&q.y<a.position.y+2.4)man=a});if(man){burst(b);if(!b.from)$('#status').textContent=`زدی به یه دوست! ${fa(++hits)} تا زدی ☃️`}}
+  if(b.main&&b.life>0&&!b.from&&snowmanGroup){const target=snowmanGroup.children.find(m=>Math.hypot(m.position.x-q.x,m.position.z-q.z)<.85&&q.y>m.position.y+.25&&q.y<m.position.y+2.7);if(target){burst(b);target.userData.stun=.8;$('#status').textContent=`آدم‌برفی ${fa(++hits)} بار هدف قرار گرفت! ☃️`}}
   if(b.main&&b.life>0){const L=hung.children.find(o=>o.userData.x&&o.position.distanceTo(q)<.65),tree=trees.some(t=>Math.hypot(t.x-q.x,t.z-q.z)<.6&&q.y<t.y+5);
    if(L||tree){if(L)L.userData.kick=1;if(!b.from)$('#status').textContent=`خورد به هدف! ${fa(++hits)} تا زدی ☃️`;burst(b)}
    else if(q.y<g+.1){burst(b);const m=new THREE.Mesh(ballGeo,snowMat);m.position.set(q.x,g+.03,q.z);m.scale.set(2.4,.35,2.4);play.add(m);splats.push(m);if(splats.length>40)play.remove(splats.shift())}}
@@ -200,8 +208,8 @@ function snowMen(list){const g=new THREE.Group(),add=(geo,c,x,y,z)=>{const m=new
   else if(hat==4)for(let i=0;i<10;i++)add(ball(.07),['#ff7aa8','#ffffff','#b794ff'][i%3],Math.sin(i*.628)*.25,2.36,Math.cos(i*.628)*.25);
   if(scarf<4){const c=['#e2455a','#3f7fe0','#3fae6c','#9b6bdf'][scarf];ring(.3,.09,c,0,1.83,0).rotation.x=Math.PI/2;add(new THREE.BoxGeometry(.16,.5,.07),c,.18,1.6,.42)}
   if(arms<2)[-1,1].forEach(q=>{add(cyl(.03,.03,.8),'#6a4630',q*.75,1.6,0).rotation.z=-q*1.1;if(arms==1)add(ball(.12),'#e2455a',q*1.1,1.79,0)});
-  const one=new THREE.Group();one.add(...g.children.slice(first));one.position.set(x,y,z);one.rotation.y=face||0;g.add(one)});
- play.add(g);return g}
+  const one=new THREE.Group();one.add(...g.children.slice(first));one.position.set(x,y,z);one.rotation.y=face||0;one.userData={baseX:x,baseZ:z,phase:Math.random()*6.28,cooldown:1.2+Math.random()*2,stun:0};g.add(one)});
+ play.add(g);snowmanGroup=g;return g}
 
 /* 3D world */
 let ren,scene,cam,hung,yaw=0,pitch=.08;const trees=[],move={};
@@ -212,6 +220,13 @@ let sky,groundMat,leafMat,snowCaps,flakes,aur,composer;
 const R=(()=>{let s=7;return()=>(s=s*16807%2147483647)/2147483647})();
 const V=(x,y,z)=>new THREE.Vector3(x,y,z),col=c=>new THREE.Color(c);
 let hourMode=null;
+
+function birthdayActive(){const d=new Date();return d.getMonth()===0&&d.getDate()>=5&&d.getDate()<=10}
+let fairyGroup=null,fairyCake=null,birthdayTimer=0,fireworks=[];
+function buildFairy(){const g=new THREE.Group();fairyGroup=g;scene.add(g);const part=(geo,color,x,y,z,opts={})=>{const m=new THREE.Mesh(geo,new THREE.MeshPhongMaterial({color,shininess:opts.shininess||70,transparent:!!opts.transparent,opacity:opts.opacity==null?1:opts.opacity,side:opts.side||THREE.FrontSide,emissive:opts.emissive||color,emissiveIntensity:opts.glow||.08}));m.position.set(x,y,z);g.add(m);return m};part(new THREE.ConeGeometry(.48,.95,24),'#c78cff',0,.52,0);part(new THREE.SphereGeometry(.22,18,14),'#f5c9ad',0,1.28,0);part(new THREE.SphereGeometry(.25,18,14),'#583a4b',0,1.42,-.07);part(new THREE.SphereGeometry(.09,12,10),'#ffd76a',0,1.66,0,{glow:.7});[-1,1].forEach(q=>{const w=part(new THREE.SphereGeometry(.34,16,12),'#d9f4ff',q*.38,1.03,-.12,{transparent:true,opacity:.62,glow:.3});w.scale.set(.85,1.2,.18);const arm=part(new THREE.CylinderGeometry(.045,.055,.55,10),'#f5c9ad',q*.35,.88,.36);arm.rotation.z=q*.65});for(let i=0;i<5;i++){const a=i*1.256;part(new THREE.SphereGeometry(.055,8,6),'#fff1a8',Math.cos(a)*.25,1.55,Math.sin(a)*.25,{glow:.5})}g.add(glow('#d6a5ff',2.4,V(0,1.15,0),.48));fairyCake=new THREE.Group();fairyCake.position.set(0,.94,.55);g.add(fairyCake);const cake=(geo,c,x,y,z)=>{const m=new THREE.Mesh(geo,new THREE.MeshPhongMaterial({color:c,shininess:90,emissive:c,emissiveIntensity:.12}));m.position.set(x,y,z);fairyCake.add(m)};cake(new THREE.CylinderGeometry(.43,.43,.27,32),'#fff0d6',0,0,0);cake(new THREE.CylinderGeometry(.29,.29,.24,32),'#ffd5e7',0,.25,0);cake(new THREE.TorusGeometry(.41,.045,8,32),'#fff9f0',0,.12,0);cake(new THREE.TorusGeometry(.28,.04,8,32),'#fff9f0',0,.37,0);cake(new THREE.ConeGeometry(.055,.18,10),'#ffcf55',0,.57,0);fairyCake.visible=birthdayActive()}
+function spawnFirework(){const count=42,x=(Math.random()-.5)*46,y=16+Math.random()*12,z=-18-Math.random()*35,positions=new Float32Array(count*3),vel=[];for(let i=0;i<count;i++){positions[i*3]=x;positions[i*3+1]=y;positions[i*3+2]=z;const a=Math.random()*Math.PI*2,u=Math.random()*2-1,r=Math.sqrt(1-u*u),speed=3+Math.random()*5;vel.push(V(Math.cos(a)*r*speed,u*speed,Math.sin(a)*r*speed))}const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(positions,3));const mat=new THREE.PointsMaterial({color:['#ffd76a','#ff8eb8','#9eeaff','#c8a4ff'][Math.floor(Math.random()*4)],size:.42,transparent:true,opacity:1,depthWrite:false});const p=new THREE.Points(geo,mat);scene.add(p);fireworks.push({p,vel,life:2.1,max:2.1})}
+function animateBirthday(dt,t){const active=birthdayActive(),night=daylight()<.22;if(fairyGroup){fairyGroup.position.set(0,.1+Math.sin(t*1.1)*.18,0);fairyGroup.rotation.y=Math.sin(t*.35)*.12;if(fairyCake)fairyCake.visible=active}if(active&&night){birthdayTimer-=dt;if(birthdayTimer<=0){spawnFirework();birthdayTimer=1.55+Math.random()*.7}}else{birthdayTimer=0;fireworks.forEach(f=>{scene.remove(f.p);f.p.geometry.dispose();f.p.material.dispose()});fireworks=[]}fireworks.slice().forEach(f=>{f.life-=dt;const a=f.p.geometry.attributes.position;for(let i=0;i<f.vel.length;i++){const v=f.vel[i];v.y-=2.2*dt;a.setXYZ(i,a.getX(i)+v.x*dt,a.getY(i)+v.y*dt,a.getZ(i)+v.z*dt)}a.needsUpdate=true;f.p.material.opacity=Math.max(0,f.life/f.max);if(f.life<=0){scene.remove(f.p);f.p.geometry.dispose();f.p.material.dispose();fireworks.splice(fireworks.indexOf(f),1)}})}
+
 function daylight(){if(hourMode!=null)return hourMode;const d=new Date(),h=d.getHours()+d.getMinutes()/60;return Math.max(0,Math.min(1,h-5.5,18.5-h))}
 function weather(){const w=W[now];
  $('#status').textContent=`امروز ${new Intl.DateTimeFormat('fa-IR',{dateStyle:'long'}).format(new Date())}؛ ${S[now][0]} است. رو زمین بزن تا بری اونجا (یا با دو انگشت جلو و عقب برو)، بکش تا دور و برتو ببینی، رو پاکت‌ها بزن تا باز شن.${now==3?' برای برف‌بازی انگشتتو رو برف نگه دار.':''}`;
@@ -350,7 +365,7 @@ function init(){
  const hemi=new THREE.HemisphereLight('#b9ccff','#3a2a55',.75);scene.add(hemi);const sun=new THREE.DirectionalLight('#cfdcff',.55);sun.position.set(-45,62,-60);scene.add(sun);
  const gg=new THREE.PlaneGeometry(220,220,140,140);gg.rotateX(-Math.PI/2);const gp=gg.attributes.position;for(let i=0;i<gp.count;i++){const x=gp.getX(i),z=gp.getZ(i);gp.setY(i,hill(x,z)+Math.sin(x*1.3)*Math.sin(z*1.7)*.06)}gg.computeVertexNormals();
  groundMat=new THREE.MeshLambertMaterial();scene.add(new THREE.Mesh(gg,groundMat));
- const pond=new THREE.Mesh(new THREE.CircleGeometry(6.5,64),new THREE.MeshPhongMaterial({color:'#24447a',specular:'#dceaff',shininess:120,transparent:true,opacity:.93}));pond.rotation.x=-Math.PI/2;pond.position.y=.09;scene.add(pond);
+ const pond=new THREE.Mesh(new THREE.CircleGeometry(6.5,64),new THREE.MeshPhongMaterial({color:'#24447a',specular:'#dceaff',shininess:120,transparent:true,opacity:.93}));pond.rotation.x=-Math.PI/2;pond.position.y=.09;scene.add(pond);buildFairy();
  /* trees */
  const inst=(geo,mat,list)=>{const m=new THREE.InstancedMesh(geo,mat,list.length);list.forEach((x,i)=>m.setMatrixAt(i,x));m.frustumCulled=false;scene.add(m);return m};
  const wood=[[],[]],hair=[],frost=[];
@@ -382,7 +397,7 @@ function init(){
  ballGeo=new THREE.SphereGeometry(.15,12,10);snowMat=new THREE.MeshLambertMaterial({color:'#f4f8ff',emissive:'#4a5478'});
  const heap=(x,z,sx,sy)=>{const m=new THREE.Mesh(ballGeo,snowMat);m.position.set(x,hill(x,z),z);m.scale.set(sx,sy,sx);play.add(m);return m};
  for(let i=0;i<90;i++){const a=R()*6.283,d=8.5+R()*20;heap(Math.cos(a)*d,Math.sin(a)*d,2+R()*5,.8+R()*1.8)}
- snowMen([[4,9,0,0,0,0,0,0]]);
+ snowMen([[4,9,0,0,0,0,0,0],[-8,-5,1,1,2,1,1,1],[10,-13,2,0,4,2,0,2]]);
  if(THREE.UnrealBloomPass){composer=new THREE.EffectComposer(ren);composer.addPass(new THREE.RenderPass(scene,cam));composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth/2,innerHeight/2),.48,.55,.76))}
  const size=()=>{ren.setSize(innerWidth,innerHeight,false);if(composer)composer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()};addEventListener('resize',size);size();
  pos.set(0,2.4,15);
@@ -393,7 +408,7 @@ function init(){
  cv.onpointermove=e=>{const f=touches.get(e.pointerId);if(f){f.x=e.clientX;f.y=e.clientY}
   if(pinch&&touches.size>1){const d=spread(),k=(d-pinch)*.04;pinch=d;pos.x=Math.max(-52,Math.min(52,pos.x-Math.sin(yaw)*k));pos.z=Math.max(-52,Math.min(52,pos.z-Math.cos(yaw)*k));return}
   if(!drag)return;if(drag.ball){moveHeld(e);return}const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.d=Math.max(drag.d,Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy));yaw+=dx*.005;pitch=Math.max(-.6,Math.min(.8,pitch+dy*.004));drag.x=e.clientX;drag.y=e.clientY};
- cv.onpointerup=e=>{touches.delete(e.pointerId);if(!touches.size)pinch=0;if(drag)clearTimeout(drag.timer);if(drag&&drag.ball){release(e);drag=null;return}if(drag&&drag.d<16&&picking){cam.updateMatrixWorld();let best=null,bd=48;hung.children.forEach(o=>{if(o.userData.spot==null)return;const q=o.position.clone().project(cam);if(q.z>1)return;const d=Math.hypot((q.x+1)/2*innerWidth-e.clientX,(1-q.y)/2*innerHeight-e.clientY);if(d<bd){bd=d;best=o}});if(best)hangAt(picking,best.userData.spot);else goal=onSnow(rayAt(e))}else if(drag&&drag.d<16){cam.updateMatrixWorld();const o=onScreen(e,hung.children.filter(o=>o.userData.x),34);if(o&&!picking)read(o.userData.x);else goal=onSnow(rayAt(e))}drag=null};
+ cv.onpointerup=e=>{touches.delete(e.pointerId);if(!touches.size)pinch=0;if(drag)clearTimeout(drag.timer);if(drag&&drag.ball){release(e);drag=null;return}if(drag&&drag.d<16&&picking){cam.updateMatrixWorld();let best=null,bd=48;hung.children.forEach(o=>{if(o.userData.spot==null)return;const q=o.position.clone().project(cam);if(q.z>1)return;const d=Math.hypot((q.x+1)/2*innerWidth-e.clientX,(1-q.y)/2*innerHeight-e.clientY);if(d<bd){bd=d;best=o}});if(best)hangAt(picking,best.userData.spot);else goal=onSnow(rayAt(e))}else if(drag&&drag.d<16){cam.updateMatrixWorld();const o=onScreen(e,hung.children.filter(o=>o.userData.x||o.userData.asset),34);if(o&&!picking){if(o.userData.asset)showAsset(o.userData.asset);else read(o.userData.x)}else goal=onSnow(rayAt(e))}drag=null};
  cv.onpointercancel=e=>{touches.delete(e.pointerId);if(!touches.size)pinch=0;drop()};cv.oncontextmenu=e=>e.preventDefault();
  const keys={KeyW:'f',ArrowUp:'f',KeyS:'b',ArrowDown:'b',KeyA:'l',ArrowLeft:'l',KeyD:'r',ArrowRight:'r'};
  addEventListener('keydown',e=>{if(!dlg.open&&keys[e.code])move[keys[e.code]]=1});addEventListener('keyup',e=>move[keys[e.code]]=0);addEventListener('blur',()=>Object.keys(move).forEach(k=>move[k]=0));
@@ -404,7 +419,7 @@ function init(){
   cam.position.copy(pos);cam.rotation.set(pitch,yaw,0);
   cam.position.y+=hill(pos.x,pos.z)+(calm?0:Math.sin(t*.8)*.05);
   if(!calm){sky.uniforms.t.value=t;const v=W[now][5],q=snow.geometry.attributes.position;for(let i=0;i<q.count;i++){let y=q.getY(i)-v*dt*(.6+i%5*.2);if(y<0)y=16;if(y>16)y=0;q.setY(i,y);q.setX(i,q.getX(i)+Math.sin(t+i)*dt*.25)}q.needsUpdate=true}
-  if(!calm)scenery.tick(t);animateSnow(dt);
+  if(!calm)scenery.tick(t);animateSnow(dt);animateBirthday(dt,t);
   hung.children.forEach((m,i)=>{if(m.userData.x){m.lookAt(pos.x,m.position.y,pos.z);if(!calm)m.rotation.z=Math.sin(t*1.4+i)*.07+(m.userData.kick>0?Math.sin(t*14)*(m.userData.kick-=dt*.7)*.5:0)}});
   composer?composer.render():ren.render(scene,cam)})}
 function art(x){const c=el('canvas');c.width=256;c.height=176;const g=c.getContext('2d');
@@ -420,8 +435,11 @@ function hang(){if(!hung)return;
  const all=[...samples,...shown().slice(0,300)].reverse(),used=new Set(),free=()=>{for(let k=0;k<360;k++){const n=(k*97)%360;if(!used.has(n))return n}return 0};
  all.forEach(x=>{let n=x.spot;if(!(Number.isInteger(n)&&n>=0&&n<360)||used.has(n))n=free();used.add(n);
   const {p,top}=spotPos(n);
-  const m=new THREE.Mesh(new THREE.PlaneGeometry(.52,.36),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(art(x)),color:'#b9b4c8',side:THREE.DoubleSide,alphaTest:.3}));m.position.copy(p);m.userData.x=x;where[x.id]=p;
+  if(x.owner===uid){const halo=glow('#ffd76a',1.1,p.clone().add(V(0,0,-.08)),.75);hung.add(halo)}const m=new THREE.Mesh(new THREE.PlaneGeometry(.52,.36),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(art(x)),color:'#b9b4c8',side:THREE.DoubleSide,alphaTest:.3}));m.position.copy(p);m.userData.x=x;where[x.id]=p;
   const str=new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(p.x,p.y+.18,p.z),V(p.x,top,p.z)]),new THREE.LineBasicMaterial({color:'#f5e6c8'}));hung.add(m,str)});
+
+ const brand='NEVERLANDMEDIA';brand.split('').forEach((ch,i)=>{let n=(i*23+7)%360;if(used.has(n))n=free();used.add(n);const{p,top}=spotPos(n),c=el('canvas');c.width=c.height=128;const g=c.getContext('2d');g.fillStyle='#6b4a2d';g.beginPath();g.arc(64,64,58,0,Math.PI*2);g.fill();g.strokeStyle='#f6d58a';g.lineWidth=7;g.stroke();g.fillStyle='#fff0c4';g.font='bold 72px Georgia';g.textAlign='center';g.textBaseline='middle';g.fillText(ch,64,68);const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));sp.position.copy(p);sp.scale.set(.72,.72,1);const cord=new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(p.x,p.y+.35,p.z),V(p.x,top,p.z)]),new THREE.LineBasicMaterial({color:'#f5dca6'}));hung.add(cord,sp)});
+ assets.filter(a=>a.active!==false&&a.image_url).forEach(a=>{let n=Number(a.spot);if(!Number.isInteger(n)||n<0||n>=360||used.has(n))n=free();used.add(n);const{p,top}=spotPos(n),texture=new THREE.TextureLoader().load(a.image_url),m=new THREE.Mesh(new THREE.PlaneGeometry(.72,.92),new THREE.MeshBasicMaterial({map:texture,side:THREE.DoubleSide}));m.position.copy(p);m.userData.asset=a;const cord=new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(p.x,p.y+.46,p.z),V(p.x,top,p.z)]),new THREE.LineBasicMaterial({color:'#f5dca6'}));hung.add(cord,m)});
  if(picking)for(let n=0;n<360;n++)if(!used.has(n)){const s=glow('#8fffe0',1,spotPos(n).p,1);s.material.depthTest=false;s.userData.spot=n;hung.add(s)}}
 function fly(id){goal=null;const p=where[id];dlg.close();if(!p)return;const d=V(-p.x,0,-p.z).normalize();pos.set(p.x+d.x*3,2.4,p.z+d.z*3);yaw=Math.atan2(d.x,d.z);pitch=Math.atan2(p.y-2.4-hill(pos.x,pos.z),3)}
 if(window.THREE){try{init();weather();hang();document.fonts&&document.fonts.load('600 22px Vazirmatn','نامه').then(hang)}catch(e){$('#status').textContent='نمای سه‌بعدی اجرا نشد. صفحه را دوباره باز کنید.'}}
@@ -435,7 +453,7 @@ const SUPABASE_URL='https://uwqpusztcwssmwfemwpr.supabase.co',SUPABASE_KEY='sb_p
 (async()=>{
  const local=m=>$('#status').textContent=m;
  if(SUPABASE_URL.startsWith('PASTE')||!window.supabase){local();return}
- const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+ const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);sbClient=sb;
  let session=(await sb.auth.getSession()).data.session;
  if(!session){const a=await sb.auth.signInAnonymously();if(a.error){local('اتصال برقرار نشد. صفحه را دوباره باز کنید.');return}session=a.data.session}
  uid=session.user.id;isAdmin=(await sb.rpc('is_admin')).data===true;
@@ -448,6 +466,7 @@ const SUPABASE_URL='https://uwqpusztcwssmwfemwpr.supabase.co',SUPABASE_KEY='sb_p
  $('#admin').hidden=!isAdmin;refresh();
  db.collection('approved').onSnapshot(q=>{const n={};q.docs.forEach(s=>n[s.id]=s.data().sig);okd=n;refresh()},()=>local('فهرست تأییدها بارگیری نشد.'));
  db.collection('letters').onSnapshot(q=>{const next={};q.docs.forEach(s=>{const v=s.data();const arr=k=>Array.isArray(v[k])?v[k]:[];next[s.id]={items:arr('items').filter(valid),likes:arr('likes'),replies:arr('replies').filter(r=>r&&typeof r.text=='string'&&typeof r.to=='string')}});docs=next;ready=true;refresh()},()=>local('نامه‌ها بارگیری نشدند.'));
+ const{data:assetRows,error:assetLoadError}=await sb.from('forest_assets').select('*').order('created_at',{ascending:false});if(assetLoadError){assetError='برای فعال‌شدن گالری، فایل supabase/forest_assets.sql را در SQL Editor اجرا کنید.'}else{assets=assetRows||[];hang()}
 
  /* live visitors */
  const tab=crypto.randomUUID(),others=new Map(),state={};
